@@ -27,10 +27,10 @@ library(tictoc) #benchmarking
 #-----------USER INPUT -----------
 ```{r}
 #this prefix will be added to the output. 
-exp_prefix = 'EXPX'
+exp_prefix = 'EXPX1'
 
 #path to the input file 
-fpath_in=paste0(here::here(),'/data/MonteCarlo_input_2026_07_08_V2.xlsx')
+fpath_in=paste0(here::here(),'/data/MonteCarlo_input_2026_07_08_V4.xlsx')
 
 #path to the folder where the output will be saved. 
 fdir_out = paste0(here::here(),'/output/')
@@ -43,8 +43,11 @@ group_col = 'group'
 VAR1_obs = 'd202'
 VAR1_obs_sd = 'd202_sd'
 
+#sheet name in the excel file where the endmember information is given. 
+sheet_endmembers = 'ENDMEMBERS_SCEN3'
+
 #should some "pre-grouping" be done? For example, to group several samples at the same location together, or to group triplicates together, or both
-do_pregroup=TRUE
+do_pregroup = TRUE
 #the name of the column in the input file that contains the pregroup information. 
 pregroup_col = "pregroupB"
 
@@ -68,11 +71,12 @@ cutoff_physical = FALSE
 
 #An additional output can be created that calculates if the difference between groups is statistically significant in a Monte-Carlo approach. 
 #Note that this can be computationally intensive, if there are many different groups in the data, because for each group, the difference to EACH other group is calculated. 
-create_statdiff_output = FALSE
+create_statdiff_output = TRUE
 
 #should an output with extra be created. Extra refers here specifically specifically to the THg_mg_kg column!
 #IF no THg_mg_kg column in the input file, then this should be set to FALSE
-write_extra = TRUE
+include_THg = TRUE
+THg_RSD = 0.1 #relative uncertainty of THg
 
 #number of significant digits for numerical values in the output. 
 N_signif = 6
@@ -96,13 +100,11 @@ df_obs_raw = readxl::read_xlsx(fpath_in, sheet = 'DATA', skip = 1)%>%
 
 #if we do a pre-grouping (e.g, duplicates, triplicates), the ID to use becomes the pregroup. Later we will group by that ID. 
 if (do_pregroup){
-  df_obs_raw = df_obs_raw %>%
-    dplyr::mutate(ID = pregroup)
+  df_obs_raw = df_obs_raw %>% dplyr::mutate(ID = pregroup)
 }
 
-
 #now importing the endmembers file
-endmembers = readxl::read_xlsx(fpath_in, sheet = 'ENDMEMBERS', skip = 1) 
+endmembers = readxl::read_xlsx(fpath_in, sheet = sheet_endmembers , skip = 1) 
 if (pool_uncertainty_statistic == 'sem'){
   endmembers = endmembers %>%
     dplyr::mutate(pool_sem = pool_sd / sqrt(pool_N)) #calculate the standard error of the mean (sem)
@@ -153,38 +155,58 @@ if (any(is.na(c(df_obs$VAR1_poolA_mean, df_obs$VAR1_poolB_mean, df_obs$VAR1_pool
 # if some 'pre-grouping' should be done, do that now.
 # a pre-grouping is for example if several observations in the input data acutally correspond to one single sample (e.g. triplicates)
 ```{r}
-df_obs = df_obs %>% 
-  dplyr::mutate(rowsort = 1:nrow(.))
-
-if (!is.null(df_obs$pregroup) & do_pregroup){
-  
-  #a function to propagate uncertainties for the 'pre group'
+ #a function to propagate uncertainties for the 'pre group'
   #example: The uncertainty of a triplicate will be the error propagation of spread between the samples and
   #the analytic uncertainty of each sample. 
-  propagate_uncert = function(obs, obs_sd){
+  propagate_uncert = function(obs, obs_sd, unique = FALSE){
+    #address the possible case that only one number is passed for obs_sd, instead of one for each sample
+    if (length(obs_sd) == 1) {obs_sd = rep(obs_sd, length(obs))}
+    
+    #address NANs
+    valid = !is.na(obs) & !is.na(obs_sd)
+    obs = obs[valid]
+    obs_sd = obs_sd[valid]
+  
+    #Address the case where we know that duplicate entries do only correspond to input data repetition - not more real data. 
+    if (unique) {
+      keep = !duplicated(obs)
+      obs = obs[keep]
+      obs_sd = obs_sd[keep]
+    }
+    
+    #proceed
     obs_N = sum(!is.na(obs))
     obs_sem = sd(obs,na.rm=TRUE)/sqrt(obs_N)
-    uncert_group = sqrt(sum(obs_sd**2))/sqrt(obs_N)
+    uncert_group = sum(obs_sd)/obs_N #assuming worst case, systematic error
+    #uncert_group =  sqrt(sum(obs_sd^2))/obs_N #assuming random error
     uncert_expand = sqrt(obs_sem**2 + uncert_group**2)
     
-    return(ifelse(obs_N > 1, uncert_expand,obs_sd))
-  }
+    if (obs_N == 0) return(NA_real_) #adress edge case of no valid observations
+    return(ifelse(obs_N > 1, uncert_expand, obs_sd))
+  }#propagate_uncert
   
+
+df_obs = df_obs %>% 
+  dplyr::mutate(rowsort = 1:nrow(.),
+                VAR1_pregroup_N = 1)#dummy
+
+if (!is.null(df_obs$pregroup) & do_pregroup){
   df_obs = df_obs %>%
     group_by(ID,group) %>%
     summarise(
       rowsort = mean(rowsort),
+      VAR1_pregroup_N = sum(!is.na(VAR1)), 
       VAR1_poolA_mean = first(VAR1_poolA_mean),
       VAR1_poolA_uncert = first(VAR1_poolA_uncert),
     
       VAR1_poolB_mean = first(VAR1_poolB_mean),
       VAR1_poolB_uncert = first(VAR1_poolB_uncert),
       
-      VAR1_sd = propagate_uncert(VAR1, VAR1_sd ),
+      VAR1_sd = propagate_uncert(VAR1, VAR1_sd, unique = FALSE),
       VAR1 = mean(VAR1, na.rm = TRUE),
       )%>%
     dplyr::ungroup()%>%
-    dplyr::select(any_of(c("rowsort","ID","VAR1","VAR1_sd","group","pregroup","VAR1_poolA_mean","VAR1_poolB_mean","VAR1_poolA_uncert","VAR1_poolB_uncert")))%>% 
+    dplyr::select(any_of(c("rowsort","ID","VAR1_pregroup_N","VAR1","VAR1_sd","group","pregroup","VAR1_poolA_mean","VAR1_poolB_mean","VAR1_poolA_uncert","VAR1_poolB_uncert")))%>% 
   dplyr::arrange(rowsort)
   
 }#if
@@ -202,13 +224,55 @@ df_obs = df_obs%>%
 
 #Address different modes for debugging. uncertainty for either observations or pool (means) can be turned off. 
 if (!observation_uncertainty){ 
-  df_obs = df_obs %>%
-    dplyr::mutate(VAR1_sd = 0)
+  df_obs = df_obs %>% dplyr::mutate(VAR1_sd = 0)
 }
 if (!pool_uncertainty){ 
-  df_obs = df_obs %>%
-    dplyr::mutate(VAR1_poolA_uncert = 0,
-                  VAR1_poolB_uncert = 0)
+  df_obs = df_obs %>% dplyr::mutate(VAR1_poolA_uncert = 0, VAR1_poolB_uncert = 0)
+}
+
+
+#add extra columns to the output, if wanted
+if (include_THg) {
+  df_extra <- df_obs_raw %>%
+    dplyr::mutate(ID_unique = paste0(ID, '_', group))
+
+  if (do_pregroup) {
+    df_extra <- df_extra %>%
+      dplyr::group_by(ID_unique, group) %>%
+      dplyr::summarise(
+
+        Lat_DD_WGS84           = first(na.omit(Lat_DD_WGS84)),
+        Long_DD_WGS84          = first(na.omit(Long_DD_WGS84)),
+        
+        THg_pregroup_N = sum(!is.na(unique(THg_mg_kg))),#the unique is intentional here - its very unlikely that values are exactly equal, and there is a risk some may be repeated due to how data is formatted
+        THg_mg_kg_mean         = mean(unique(THg_mg_kg), na.rm = TRUE),
+        THg_mg_kg_SD           = sd(unique(THg_mg_kg), na.rm = TRUE),
+      
+        #THg_mg_kg_SE           = THg_mg_kg_SD / sqrt(THg_pregroup_N),
+        THg_mg_kg_analytic_RSD = ifelse(observation_uncertainty, THg_RSD, 0),
+        THg_mg_kg_analytic_SD = THg_mg_kg_analytic_RSD * THg_mg_kg_mean,
+        THg_mg_kg_expanded_U1  = propagate_uncert(THg_mg_kg, THg_mg_kg_analytic_SD, unique = TRUE), 
+        #THg_mg_kg_analytic_SD = THg_mg_kg_analytic_RSD * THg_mg_kg_mean,
+        #THg_mg_kg_analytic_RSE = THg_mg_kg_analytic_RSD / sqrt(THg_pregroup_N),
+        #THg_mg_kg_analytic_SE  = THg_mg_kg_mean * THg_mg_kg_analytic_RSE,
+        .groups = 'drop'
+      ) %>%
+      dplyr::mutate(
+       # THg_mg_kg_expanded_U1  = propagate_uncert()
+      #  THg_mg_kg_expanded_U1  = sqrt(THg_mg_kg_analytic_SE**2 + replace_na(THg_mg_kg_SE, 0)**2),
+        THg_mg_kg_expanded_RU1 = THg_mg_kg_expanded_U1 / THg_mg_kg_mean
+      )
+  } else {
+    df_extra <- df_extra %>%
+      dplyr::mutate(
+        THg_mg_kg_mean         = THg_mg_kg,
+        THg_mg_kg_expanded_RU1 = ifelse(observation_uncertainty, THg_RSD, 0),
+        THg_mg_kg_expanded_U1  = THg_mg_kg * THg_mg_kg_expanded_RU1,
+
+        THg_pregroup_N = 1
+      ) %>%
+      dplyr::select(ID_unique, THg_pregroup_N, Lat_DD_WGS84, Long_DD_WGS84, THg_mg_kg_mean, THg_mg_kg_expanded_U1, THg_mg_kg_expanded_RU1)
+  }
 }
 ```
 
@@ -229,6 +293,8 @@ get_poolA_fraction = function(observation, poolA_mean, poolB_mean, cutoff = FALS
 df_obs = df_obs %>%
   dplyr::mutate(F_poolA_noMC = get_poolA_fraction(VAR1, VAR1_poolA_mean, VAR1_poolB_mean))
 ```
+
+
 
 # now I do all the MC transmutations; creating a combined dataframe. 
 #I vectorized this for better performance. 
@@ -251,18 +317,36 @@ toMC2 = expand.grid.df(df_obs %>% dplyr::select((contains('VAR1_pool') )) %>% un
 #combining this into one single dataframe
 MC_df = dplyr::full_join(toMC1,toMC2)
 
+#also transmute the extra column if wanted
+if (include_THg){
+    #now the extra
+  toMC1 =  expand.grid.df(df_extra %>% dplyr::select(ID_unique, THg_pregroup_N, THg_mg_kg_mean, THg_mg_kg_expanded_U1), 
+                          data.frame(iteration = 1:MC_iterations))%>% 
+    dplyr::mutate(THg_mg_kg_MC = rnorm(nrow(.), mean = THg_mg_kg_mean, sd = THg_mg_kg_expanded_U1))
+  
+  
+  MC_df = dplyr::left_join(MC_df, toMC1, by = c("ID_unique", "iteration"))
+}
+
+
 #cleanup to save memory
 rm(toMC1, toMC2)
-
 toc()
 ```
 
-# all the MC iterations are done - now I calculate the pool for each iteration. 
+# all the MC iterations are done - now I calculate what is needed for each iteration
+# poolA and, if asked for, terrestrial THg
 ```{r}
 #calculate pool A fraction for each MC iteration. 
 MC_df = MC_df%>%
   dplyr::mutate(F_poolA_MC = get_poolA_fraction(VAR1_trans, VAR1_poolA_trans, VAR1_poolB_trans, cutoff=cutoff_physical))
+
+if (include_THg){
+  MC_df = MC_df %>% dplyr::mutate(THg_mg_kg_terr_MC = THg_mg_kg_MC * F_poolA_MC)
+}
+              
 ```
+
 
 
 #creating a combined output. I create a few columns that show the results 'without' MC simulation, to control that everything works as intented. In theory, the mean of all transformed observations in the MC iterations should be (nearly) identical to the observation values. Similarly, the SD of all MC iterations should be (nearly) identical to the sd of the observation values. Not all of these variables have to be used and exported, but they're a good check to see if everything works as intended. 
@@ -272,6 +356,7 @@ MC_df.byID = MC_df %>%
   dplyr::group_by(ID_unique)%>%
   dplyr::summarise(rowsort = first(rowsort),
                    ID = first(ID),
+                   VAR1_pregroup_N = first(VAR1_pregroup_N),
                    group = first(group),
                    VAR1_noMC_mean = first(VAR1),
                    VAR1_noMC_sd = first(VAR1_sd),
@@ -291,7 +376,25 @@ MC_df.byID = MC_df %>%
                    
                    #I'm also giving the 2.5% and 97.5% percentiles, because those give a 95% confidence interval
                    F_poolA_MC_p025 = quantile(F_poolA_MC, 0.025),
-                   F_poolA_MC_p975 = quantile(F_poolA_MC, 0.975)
+                   F_poolA_MC_p975 = quantile(F_poolA_MC, 0.975),
+                   
+                  if (include_THg) {
+                      tibble::tibble(
+                        THg_pregroup_N = first(THg_pregroup_N),
+                        THg_mg_kg_MC_mean = mean(THg_mg_kg_MC, na.rm = TRUE),
+                        THg_mg_kg_MC_SD = sd(THg_mg_kg_MC, na.rm = TRUE),
+                        
+                        THg_mg_kg_terr_MC_mean = mean(THg_mg_kg_terr_MC, na.rm = TRUE),
+                        THg_mg_kg_terr_MC_SD = sd(THg_mg_kg_terr_MC, na.rm = TRUE),
+                        THg_mg_kg_terr_MC_median = median(THg_mg_kg_terr_MC, na.rm=TRUE),
+                        THg_mg_kg_terr_MC_p25 = quantile(THg_mg_kg_terr_MC, 0.25, na.rm=TRUE),
+                        THg_mg_kg_terr_MC_p75 = quantile(THg_mg_kg_terr_MC, 0.75, na.rm=TRUE),
+                         
+                        #I'm also giving the 2.5% and 97.5% percentiles, because those give a 95% confidence interval
+                        THg_mg_kg_terr_MC_p025 = quantile(THg_mg_kg_terr_MC, 0.025, na.rm=TRUE),
+                        THg_mg_kg_terr_MC_p975 = quantile(THg_mg_kg_terr_MC, 0.975, na.rm=TRUE),
+                      )
+                    }
                    )%>%
   dplyr::mutate(F_poolA_diff_MC_noMC = F_poolA_MC_median - F_poolA_noMC)
 
@@ -322,72 +425,111 @@ ggplot(pdata)+
   scale_x_continuous(limits = c(0,3))
 ```
 
-
-#further analysis of output by group.
+#further analysis of output by group. Here we need a bootstrap in addition to the montecarlo
+#this code block was generated with the help of GEMINI Hydrogen
 ```{r}
-MC_df.byGroup = MC_df %>%
-  dplyr::group_by(group)%>%
-  dplyr::summarise(rowsort = mean(rowsort),
-                   F_poolA_noMC = mean(F_poolA_noMC), #it's just one value
-                   F_poolA_noMC_sd = sd(F_poolA_noMC), #this should be NAN; I leave it for clarity
-                   
-                   F_poolA_MC_mean = mean(F_poolA_MC),
-                   F_poolA_MC_SD = sd(F_poolA_MC),
-                   
-                   F_poolA_MC_median = median(F_poolA_MC),
-                   F_poolA_MC_q25 = quantile(F_poolA_MC, 0.25),
-                   F_poolA_MC_q75 = quantile(F_poolA_MC, 0.75),
-                   F_poolA_MC_q025 = quantile(F_poolA_MC, 0.025),
-                   F_poolA_MC_q975 = quantile(F_poolA_MC, 0.975),
-                   )
+set.seed(42)
+n_boot <- 10000
 
-#a plot to check distributions of groups 
-ggplot(MC_df, aes(x=F_poolA_MC, colour = group))+
-  geom_density()+
-  scale_x_continuous(limits = c(0,2))+
-  theme_bw()+
-  labs(x='pool A fraction',
-       caption = glue("Uncertainty in observations: {observation_uncertainty}
-                       Uncertainty in pools: {pool_uncertainty}
-                       Cutoff physical: {cutoff_physical}"))
+# Helper function for the two-stage bootstrap
+run_boot_mc <- function(vals, ids, n_boot) {
+  valid <- !is.na(vals)
+  samples <- split(vals[valid], ids[valid])
+  replicate(n_boot, {
+    sampled_list <- sample(samples, size = length(samples), replace = TRUE)
+    drawn_vals   <- sapply(sampled_list, sample, size = 1)
+    mean(drawn_vals)
+  })
+}
+
+# Helper function to compute dispersion + bootstrap summary for any variable
+summarise_mc_var <- function(df, var_col, prefix) {
+  df %>%
+    group_by(group) %>%
+    summarise(
+      "{prefix}_disp_SD"  := sd(.data[[var_col]], na.rm=TRUE),
+      "{prefix}_disp_q25" := quantile(.data[[var_col]], 0.25, na.rm=TRUE),
+      "{prefix}_disp_q75" := quantile(.data[[var_col]], 0.75, na.rm=TRUE),
+      "boot_means_{prefix}" := list(run_boot_mc(.data[[var_col]], ID_unique, n_boot)),
+      .groups = "drop"
+    ) %>%
+    rowwise() %>%
+    mutate(
+      "{prefix}_bootmean_mean"   := mean(.data[[paste0("boot_means_", prefix)]], na.rm=TRUE),
+      "{prefix}_bootmean_SD"     := sd(.data[[paste0("boot_means_", prefix)]], na.rm=TRUE),
+      "{prefix}_bootmean_median" := median(.data[[paste0("boot_means_", prefix)]], na.rm=TRUE),
+      "{prefix}_bootmean_q25"    := quantile(.data[[paste0("boot_means_", prefix)]], 0.25, na.rm=TRUE),
+      "{prefix}_bootmean_q75"    := quantile(.data[[paste0("boot_means_", prefix)]], 0.75, na.rm=TRUE),
+      "{prefix}_bootmean_q025"   := quantile(.data[[paste0("boot_means_", prefix)]], 0.025, na.rm=TRUE),
+      "{prefix}_bootmean_q975"   := quantile(.data[[paste0("boot_means_", prefix)]], 0.975, na.rm=TRUE)
+    ) %>%
+    ungroup()
+}
+
+# 1. Base group metadata + F_poolA
+base_meta <- MC_df %>%
+  group_by(group) %>%
+  summarise(
+    rowsort      = mean(rowsort),
+    numb         = n_distinct(ID_unique),
+    F_poolA_noMC = mean(F_poolA_noMC, na.rm=TRUE),
+    .groups      = "drop"
+  )
+
+MC_df.byGroup <- base_meta %>%
+  left_join(summarise_mc_var(MC_df, "F_poolA_MC", "F_poolA_MC"), by = "group")
+
+# 2. Conditionally join extra variable
+if (include_THg) {
+  MC_df.byGroup <- MC_df.byGroup %>%
+    left_join(summarise_mc_var(MC_df, "THg_mg_kg_terr_MC", "THg_mg_kg_terr_MC"), by = "group")%>%
+    left_join(summarise_mc_var(MC_df, "THg_mg_kg_MC", "THg_mg_kg_MC"), by = "group")
+}
+
+
 ```
 
-#Now test for statistical difference between the groups. I do this through a bootstrap -
-#I calculate for each MC iteration the (median) difference between samples of each group group. I go through all groups. 
-#Then I calculate the median + 95% confidence interval of all the group differences. 
-#Interpretation: If 0 is not contained in the 95% confidence interval, there is a significant difference between two groups. 
-#this will only be executed, if create_statdiff_output == TRUE
+
 ```{r}
-if (create_statdiff_output){
-  #only do this if at least 2 groups, otherwise it makes no sense
-  if (length(unique(MC_df$group)) > 1){ 
-    dflist = list()
-    i = 1
-    for (group1 in unique(MC_df$group)){
-      for (group2 in setdiff(unique(MC_df$group), group1)){
-        dflist[[i]] = MC_df %>%
-          dplyr::filter(group %in% c(group1, group2))%>%
-          dplyr::group_by(iteration)%>%
-          dplyr::summarise(group1 = group1,
-                           group2 = group2,
-                           G1minusG2 = median(F_poolA_MC[group == group1]) - median(F_poolA_MC[group == group2])
-          )
-        i = i+1
-      }#for group2
-    }#for group1
-    MC_df.diffs = data.table::rbindlist(dflist)
+# Helper function to compute pairwise comparisons for a given bootstrap list column
+compare_groups <- function(df, boot_col, var_name) {
+  pairs <- combn(df$group, 2, simplify = FALSE)
+  
+  bind_rows(lapply(pairs, function(p) {
+    dist_A <- df[[boot_col]][df$group == p[1]][[1]]
+    dist_B <- df[[boot_col]][df$group == p[2]][[1]]
     
-    MC_df.diffs.byGroup = MC_df.diffs %>%
-      dplyr::group_by(group1, group2)%>%
-      dplyr::summarise(G1minusG2_mean = mean(G1minusG2),
-                       G1minusG2_sd = sd(G1minusG2),
-                       G1minusG2_median = median(G1minusG2),
-                       G1minusG2_p025 = quantile(G1minusG2, 0.025),
-                       G1minusG2_p975 = quantile(G1minusG2, 0.975))
+    diff_dist <- dist_A - dist_B
+    q025 <- quantile(diff_dist, 0.025)
+    q975 <- quantile(diff_dist, 0.975)
     
-  }#if (length(unique(MC_df$group)) > 1)
-}#if (create_statdiff_output)
+    tibble(
+      variable    = var_name,
+      group1 = p[1],
+      group2 = p[2],
+      comparison  = paste(p[1], "vs", p[2]),
+      diff_mean   = mean(diff_dist),
+      diff_median = median(diff_dist),
+      diff_q025   = q025,
+      diff_q975   = q975,
+      # Significant at 5% level if 0 is not inside the 95% confidence interval
+      significant = (q025 > 0) | (q975 < 0)
+    )
+  }))
+}
+
+# Run comparisons for both variables and combine into one summary table
+MC_df_group_pairwise_diff = compare_groups(MC_df.byGroup, "boot_means_F_poolA_MC", "F_poolA_MC")
+
+if (include_THg) {
+  MC_df_group_pairwise_diff = bind_rows(
+    MC_df_group_pairwise_diff,
+    compare_groups(MC_df.byGroup, "boot_means_THg_mg_kg_terr_MC", "THg_mg_kg_terr_MC"),
+    compare_groups(MC_df.byGroup, "boot_means_THg_mg_kg_MC", "THg_mg_kg_MC")
+  )
+}
 ```
+
 
 #-----------------
 #-----------------
@@ -395,77 +537,47 @@ if (create_statdiff_output){
 #export section.
 
 
-#add extra columns to the output, if wanted
-```{r}
-df_extra = df_obs_raw %>%
-  dplyr::group_by(ID)%>%
-  dplyr::summarise(Lat_DD_WGS84 = first(na.omit(Lat_DD_WGS84)),
-                   Long_DD_WGS84 = first(na.omit(Long_DD_WGS84)),
-                   THg_mg_kg_mean = mean(THg_mg_kg),
-                   THg_mg_kg_SD = sd(THg_mg_kg),
-                   THg_mg_kg_N = sum(!is.na(unique(THg_mg_kg))),
-                   THg_mg_kg_SE = THg_mg_kg_SD/sqrt(THg_mg_kg_N),
-                   THg_mg_kg_RSE = THg_mg_kg_SE/THg_mg_kg_mean,
-                   THg_mg_kg_analytic_RSD = 0.1, #setting analytical uncertainty to 0.1. We consider this uncertainty to be random, not systematic. 
-                   THg_mg_kg_analytic_RSE = THg_mg_kg_analytic_RSD /sqrt(THg_mg_kg_N), #can do this, because we assume uncertainty is random
-                   THg_mg_kg_analytic_SE = THg_mg_kg_mean * THg_mg_kg_analytic_RSE,
-                   .groups='drop')%>%
-  dplyr::mutate(THg_mg_kg_expanded_U1 = sqrt(THg_mg_kg_analytic_SE**2 + replace_na(THg_mg_kg_SE,0)**2),
-                THg_mg_kg_expanded_RU1 = THg_mg_kg_expanded_U1 / THg_mg_kg_mean )%>% #error progatation assuming independent random uncertainties
-  #dplyr::mutate(THg_mg_kg_expanded_RU1 = ifelse(THg_mg_kg_analytic_RSE >= replace_na(THg_mg_kg_RSE,0), THg_mg_kg_analytic_RSE, replace_na(THg_mg_kg_RSE,0)))%>%
-  dplyr::rename(!!pregroup_col := ID)
-
-
-df_extra_bygroup = df_obs_raw  %>%
-  dplyr::group_by(group)%>%
-  dplyr::summarise(THg_mg_kg_mean = mean(THg_mg_kg),
-                   THg_mg_kg_SD = sd(THg_mg_kg),
-                   THg_mg_kg_N = sum(!is.na(unique(THg_mg_kg))),
-                   THg_mg_kg_SE = sd(THg_mg_kg)/sqrt(THg_mg_kg_N),
-                   THg_mg_kg_RSE = THg_mg_kg_SE/THg_mg_kg_mean,
-                   THg_mg_kg_analytic_RSD = 0.1,
-                   THg_mg_kg_analytic_RSE = THg_mg_kg_analytic_RSD /sqrt(THg_mg_kg_N),
-                   THg_mg_kg_analytic_SE = THg_mg_kg_mean * THg_mg_kg_analytic_RSE,
-                   .groups='drop')%>%
-  #dplyr::mutate(THg_mg_kg_expanded_RU1 = sqrt(THg_mg_kg_analytic_RSE**2 + replace_na(THg_mg_kg_RSE,0)**2))%>%
-    
-  dplyr::mutate(THg_mg_kg_expanded_U1 = sqrt(THg_mg_kg_analytic_SE**2 + replace_na(THg_mg_kg_SE,0)**2),
-                THg_mg_kg_expanded_RU1 = THg_mg_kg_expanded_U1 / THg_mg_kg_mean )%>% #error progatation assuming independent random uncertainties
-  #dplyr::mutate(THg_mg_kg_expanded_RU1 = ifelse(THg_mg_kg_analytic_RSE >= replace_na(THg_mg_kg_RSE,0), THg_mg_kg_analytic_RSE, replace_na(THg_mg_kg_RSE,0)))%>%
-  {.}
-
-```
-
-
 #I choose columns to export and add some metadata
 ```{r}
+varsel_meta = c("ID","group","ID_unique")
+if (do_pregroup){varsel_meta = c(varsel_meta, "VAR1_pregroup_N")}
+
+varsel_VARS = c("VAR1_noMC_mean", "VAR1_noMC_sd", 
+                "F_poolA_MC_mean", "F_poolA_MC_SD", 
+                "F_poolA_MC_median", "F_poolA_MC_p25", "F_poolA_MC_p75", "F_poolA_MC_p025", "F_poolA_MC_p975")
+
+varsel_THg = c()
+if (include_THg) {
+  if(do_pregroup){varsel_THg = c("THg_pregroup_N")}
+  varsel_THg = c(varsel_THg, "THg_mg_kg_terr_MC_mean", "THg_mg_kg_terr_MC_SD",
+                             "THg_mg_kg_MC_mean", "THg_mg_kg_MC_SD",
+                             "THg_mg_kg_terr_MC_median","THg_mg_kg_terr_MC_p25","THg_mg_kg_terr_MC_p75",
+                             "THg_mg_kg_terr_MC_p025","THg_mg_kg_terr_MC_p975")
+}
+
+#byID
 MC_df.byID_export = MC_df.byID %>%
   dplyr::arrange(rowsort)%>%
   #limit number of significant digits, change as needed. 
   dplyr::mutate(across(where(is.numeric), function(x){signif(x,N_signif)}))%>%
-  dplyr::select(ID,group,ID_unique,VAR1_noMC_mean, VAR1_noMC_sd, 
-                F_poolA_MC_mean, F_poolA_MC_SD, 
-                F_poolA_MC_median, F_poolA_MC_p25, F_poolA_MC_p75, F_poolA_MC_p025, F_poolA_MC_p975)%>%
+  dplyr::select(c(varsel_meta, varsel_VARS, varsel_THg))%>%
   #add metadata
   dplyr::mutate(observation_uncertainty = observation_uncertainty,
                 pool_uncertainty = pool_uncertainty,
                 pool_uncertainty_statistic = pool_uncertainty_statistic,
                 bound_between_0_and_1 = cutoff_physical)%>%
-  dplyr::rename_all(function(x){gsub('VAR1',VAR1_obs,x)})%>%
-  dplyr::rename(!!pregroup_col := ID)
+  dplyr::rename_all(function(x){gsub('VAR1',VAR1_obs,x)})
 
-#byid
-MC_df.byID_export_extra = MC_df.byID_export%>%
-  dplyr::full_join(df_extra)%>%
-  #adding extra
-  dplyr::mutate(THg_mg_kg_terr_mean = THg_mg_kg_mean * F_poolA_MC_mean)%>%
-  dplyr::mutate(F_poolA_MC_RSD = F_poolA_MC_SD/F_poolA_MC_mean,
-                THg_mg_kg_terr_expanded_RU1 = sqrt(THg_mg_kg_expanded_RU1**2 + F_poolA_MC_RSD**2),
-                THg_mg_kg_terr_expanded_U1 = THg_mg_kg_terr_expanded_RU1 * THg_mg_kg_terr_mean)%>%
-  dplyr::mutate(across(where(is.numeric), function(x){signif(x,N_signif)}))
+if (do_pregroup){ MC_df.byID_export = MC_df.byID_export%>% dplyr::rename(!!pregroup_col := ID)}
+
+
+#we need to get rid of the specific data-selection columns from the bootstrap
+bootcols = c("boot_means_F_poolA_MC")
+if (include_THg) {bootcols = c(bootcols, "boot_means_THg_mg_kg_terr_MC","boot_means_THg_mg_kg_MC")}
 
 #bygroup
 MC_df.byGroup_export = MC_df.byGroup%>%
+  dplyr::select(!all_of(bootcols))%>%
   dplyr::arrange(rowsort)%>%
   dplyr::mutate(across(where(is.numeric), function(x){signif(x,N_signif)}))%>%
   #add metadata
@@ -475,31 +587,21 @@ MC_df.byGroup_export = MC_df.byGroup%>%
                 bound_between_0_and_1 = cutoff_physical)%>%
   dplyr::rename_all(function(x){gsub('VAR1',VAR1_obs,x)})
 
-MC_df.byGroup_export_extra = MC_df.byGroup_export%>%
-  #adding extra
-  dplyr::full_join(df_extra_bygroup) %>%
-  dplyr::mutate(THg_mg_kg_terr_mean = THg_mg_kg_mean * F_poolA_MC_mean,
-                F_poolA_MC_RSD = F_poolA_MC_SD/F_poolA_MC_mean,
-                THg_mg_kg_terr_expanded_RU1 = sqrt(F_poolA_MC_RSD**2 + THg_mg_kg_expanded_RU1**2),
-                THg_mg_kg_terr_expanded_U1 = THg_mg_kg_terr_mean * THg_mg_kg_terr_expanded_RU1)%>%
-  dplyr::mutate(across(where(is.numeric), function(x){signif(x,N_signif)}))
-
-
+#group differences
 if (length(unique(MC_df$group)) > 1 & create_statdiff_output){ 
-MC_df.diffs.byGroup_export= MC_df.diffs.byGroup%>%
-  dplyr::mutate(across(where(is.numeric), function(x){signif(x,N_signif)}))%>%
-  #add metadata
-  dplyr::mutate(observation_uncertainty = observation_uncertainty,
-                pool_uncertainty = pool_uncertainty,
-                pool_uncertainty_statistic = pool_uncertainty_statistic,
-                bound_between_0_and_1 = cutoff_physical)%>%
-  dplyr::rename_all(function(x){gsub('VAR1',VAR1_obs,x)})
+  MC_df_group_pairwise_diff_export = MC_df_group_pairwise_diff %>%
+    dplyr::mutate(across(where(is.numeric), function(x){signif(x,N_signif)}))%>%
+    #add metadata
+    dplyr::mutate(observation_uncertainty = observation_uncertainty,
+                  pool_uncertainty = pool_uncertainty,
+                  pool_uncertainty_statistic = pool_uncertainty_statistic,
+                  bound_between_0_and_1 = cutoff_physical)%>%
+    dplyr::rename_all(function(x){gsub('VAR1',VAR1_obs,x)})
 }#if
 ```
 
 # creating filenames and exporting
 ```{r}
-tstamp=format(Sys.time(), "%Y%m%d_%H%M%S") #currently not used, may be added to the output
 suffix_cutoff = case_when(cutoff_physical ~ 'cutoff',
                           !cutoff_physical ~ 'NOcutoff')
 suffix_method = case_when(!observation_uncertainty & !pool_uncertainty ~ 'MCV0',
@@ -507,11 +609,16 @@ suffix_method = case_when(!observation_uncertainty & !pool_uncertainty ~ 'MCV0',
                           !observation_uncertainty & pool_uncertainty ~ 'MCV2',
                           observation_uncertainty & pool_uncertainty ~ 'MCV3')
 
-fname_body_byID = case_when(do_pregroup == FALSE ~ glue('{exp_prefix}_BinaryMix_MC_{VAR1_obs}_{pool_uncertainty_statistic}_byID'),
-                            do_pregroup == TRUE ~ glue('{exp_prefix}_BinaryMix_MC_{VAR1_obs}_{pool_uncertainty_statistic}_by_{pregroup_col}'))
+#building filenames
+fname_body = glue('{exp_prefix}_{sheet_endmembers}_BinaryMix_MC_{VAR1_obs}_{pool_uncertainty_statistic}')
+if (include_THg){fname_body = paste0(fname_body,"_withextra_")}
   
-fname_body_byGroup = glue('{exp_prefix}_BinaryMix_MC_{VAR1_obs}_{pool_uncertainty_statistic}_by_group')
-fname_body_byGroup_diff = glue('{exp_prefix}_BinaryMix_MC_{VAR1_obs}_{pool_uncertainty_statistic}_groupDiffs')
+fname_body_byID = case_when(do_pregroup == FALSE ~ glue('{fname_body}_byID'),
+                            do_pregroup == TRUE ~ glue('{fname_body}_by_{pregroup_col}'))
+
+fname_body_byGroup = glue('{fname_body}_by_group')
+fname_body_byGroup_diff = glue('{fname_body}_groupDiffs')
+
 
 #now exporting
 write.table(MC_df.byID_export, file = paste0(fdir_out,'/',fname_body_byID,'_',suffix_cutoff,'_',suffix_method,'.csv'), 
@@ -520,18 +627,9 @@ write.table(MC_df.byID_export, file = paste0(fdir_out,'/',fname_body_byID,'_',su
 write.table(MC_df.byGroup_export, file = paste0(fdir_out,'/',fname_body_byGroup,'_',suffix_cutoff,'_',suffix_method,'.csv'), 
             quote = FALSE, sep = ',', row.names = FALSE, col.names = TRUE, fileEncoding = 'UTF-8')
 
-#write output with extra vars
-if (write_extra){
-  write.table(MC_df.byID_export_extra, file = paste0(fdir_out,'/',fname_body_byID,'_withextra_',suffix_cutoff,'_',suffix_method,'.csv'), 
-            quote = FALSE, sep = ',', row.names = FALSE, col.names = TRUE, fileEncoding = 'UTF-8')
-
-  write.table(MC_df.byGroup_export_extra, file = paste0(fdir_out,'/',fname_body_byGroup,'_withextra_',suffix_cutoff,'_',suffix_method,'.csv'), 
-            quote = FALSE, sep = ',', row.names = FALSE, col.names = TRUE, fileEncoding = 'UTF-8')
-}
-
 
 if (length(unique(MC_df$group)) > 1 & create_statdiff_output){ 
-write.table(MC_df.diffs.byGroup_export, file = paste0(fdir_out,'/',fname_body_byGroup_diff,'_',suffix_cutoff,'_',suffix_method,'.csv'), 
-            quote = FALSE, sep = ',', row.names = FALSE, col.names = TRUE, fileEncoding = 'UTF-8')
+  write.table(MC_df_group_pairwise_diff_export, file = paste0(fdir_out,'/',fname_body_byGroup_diff,'_',suffix_cutoff,'_',suffix_method,'.csv'), 
+              quote = FALSE, sep = ',', row.names = FALSE, col.names = TRUE, fileEncoding = 'UTF-8')
 }#if
 ```

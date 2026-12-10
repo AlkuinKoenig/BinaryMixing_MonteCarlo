@@ -1,4 +1,0 @@
-group,rowsort,F_poolA_noMC,F_poolA_noMC_sd,F_poolA_MC_mean,F_poolA_MC_SD,F_poolA_MC_median,F_poolA_MC_q25,F_poolA_MC_q75,F_poolA_MC_q025,F_poolA_MC_q975,observation_uncertainty,pool_uncertainty,pool_uncertainty_statistic,bound_between_0_and_1
-A,16,0.659144,NA,0.659684,0.156815,0.672025,0.561111,0.768409,0.323674,0.939205,TRUE,TRUE,lwr_upr_k2,FALSE
-S,56.6,0.405139,NA,0.403799,0.201043,0.394484,0.265036,0.529808,0.0382774,0.821329,TRUE,TRUE,lwr_upr_k2,FALSE
-C,56.8571,0.391413,NA,0.389952,0.144322,0.387355,0.292192,0.487495,0.109736,0.674214,TRUE,TRUE,lwr_upr_k2,FALSE

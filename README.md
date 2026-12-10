@@ -11,3 +11,12 @@ The project is organized as follows:
 - /output: this is where the output is saved
 
 Further information on how to populate the input data (.xlsx, in /data) and define endmembers is found within the .xlsx file itself. Further options for the Monte-Carlo computation, alongside documentation, is found in the main working notebook (.rmd) under /scripts.
+
+
+
+Update: AMK 2026/12/15
+
+Improved version for resubmission of revised manuscript. Including:
+- 3 different scenarios for terrestrial/marine pools. Scenario 1 is the used scenario in the main text.
+- a bootstrap for group mean uncertainties
+- a 2-step Monte Carlo & Bootstrap sequence to evaluate statistical significance of group differences. 

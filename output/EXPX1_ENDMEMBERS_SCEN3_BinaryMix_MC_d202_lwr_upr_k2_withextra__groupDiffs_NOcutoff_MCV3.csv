@@ -1,0 +1,10 @@
+variable,group1,group2,comparison,diff_mean,diff_median,diff_q025,diff_q975,significant,observation_uncertainty,pool_uncertainty,pool_uncertainty_statistic,bound_between_0_and_1
+F_poolA_MC,A,C,A vs C,0.288939,0.289916,0.154276,0.417014,TRUE,TRUE,TRUE,lwr_upr_k2,FALSE
+F_poolA_MC,A,S,A vs S,0.273872,0.274731,0.100771,0.443965,TRUE,TRUE,TRUE,lwr_upr_k2,FALSE
+F_poolA_MC,C,S,C vs S,-0.015067,-0.0143849,-0.166799,0.135591,FALSE,TRUE,TRUE,lwr_upr_k2,FALSE
+THg_mg_kg_terr_MC,A,C,A vs C,-0.0351773,-0.0340974,-0.0775509,0.00198047,FALSE,TRUE,TRUE,lwr_upr_k2,FALSE
+THg_mg_kg_terr_MC,A,S,A vs S,0.0244687,0.0241219,0.00869824,0.0424115,TRUE,TRUE,TRUE,lwr_upr_k2,FALSE
+THg_mg_kg_terr_MC,C,S,C vs S,0.059646,0.0583487,0.0242585,0.101399,TRUE,TRUE,TRUE,lwr_upr_k2,FALSE
+THg_mg_kg_MC,A,C,A vs C,-0.264033,-0.259534,-0.437617,-0.113616,TRUE,TRUE,TRUE,lwr_upr_k2,FALSE
+THg_mg_kg_MC,A,S,A vs S,-0.021597,-0.0207889,-0.0714374,0.0222724,FALSE,TRUE,TRUE,lwr_upr_k2,FALSE
+THg_mg_kg_MC,C,S,C vs S,0.242436,0.23813,0.0885144,0.4199,TRUE,TRUE,TRUE,lwr_upr_k2,FALSE
